@@ -1,6 +1,6 @@
 mod cli;
 
-use crate::cli::Args;
+use crate::cli::{Args, OutputFormat};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -11,6 +11,7 @@ use model2vec_rs::model::StaticModel; // Using the provided model2vec-rs
 use ndarray::{Array1, ArrayView1};
 use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use rayon::prelude::*;
+use serde::Serialize;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ struct TextChunk {
     offset_in_line: usize,
 }
 
+#[derive(Serialize)]
 struct SearchResult {
     score: f32,
     path: PathBuf,
@@ -259,55 +261,75 @@ fn main() -> Result<()> {
         collected_results
     });
 
-    // 6. PRETTY-PRINT THE RESULTS
+    // 6. OUTPUT THE RESULTS
     if args.verbose {
         eprintln!("[VERBOSE] Result Printing Start");
     }
 
     let elapsed_time_total = program_total_start_time.elapsed();
-    println!(
-        "\nFound {} relevant chunks from {} files for query \"{}\" in {:.2} ms. Top {} results:",
-        results.len(),
-        file_count,
-        query_string,
-        elapsed_time_total.as_secs_f64() * 1000.0,
-        args.limit.min(results.len())
-    );
+    let top_results: Vec<&SearchResult> = results.iter().take(args.limit).collect();
 
-    if !results.is_empty() {
-        let mut table = Table::new();
-        table
-            .load_preset(UTF8_FULL)
-            .set_content_arrangement(ContentArrangement::Dynamic)
-            .set_header(vec![
-                Cell::new("Score"),
-                Cell::new("Matching Text Chunk"),
-                Cell::new("File Path"),
-            ]);
+    match args.output {
+        OutputFormat::Table => {
+            println!(
+                "\nFound {} relevant chunks from {} files for query \"{}\" in {:.2} ms. Top {} results:",
+                results.len(),
+                file_count,
+                query_string,
+                elapsed_time_total.as_secs_f64() * 1000.0,
+                args.limit.min(results.len())
+            );
 
-        for result in results.iter_mut().take(args.limit) {
-            const MAX_CHUNK_DISPLAY_LEN: usize = 100;
-            if result.chunk.chars().count() > MAX_CHUNK_DISPLAY_LEN {
-                result.chunk = result
-                    .chunk
-                    .chars()
-                    .take(MAX_CHUNK_DISPLAY_LEN)
-                    .collect::<String>()
-                    + "...";
+            if !results.is_empty() {
+                let mut table = Table::new();
+                table
+                    .load_preset(UTF8_FULL)
+                    .set_content_arrangement(ContentArrangement::Dynamic)
+                    .set_header(vec![
+                        Cell::new("Score"),
+                        Cell::new("Matching Text Chunk"),
+                        Cell::new("File Path"),
+                    ]);
+
+                for result in results.iter_mut().take(args.limit) {
+                    const MAX_CHUNK_DISPLAY_LEN: usize = 100;
+                    let display_chunk = if result.chunk.chars().count() > MAX_CHUNK_DISPLAY_LEN {
+                        result
+                            .chunk
+                            .chars()
+                            .take(MAX_CHUNK_DISPLAY_LEN)
+                            .collect::<String>()
+                            + "..."
+                    } else {
+                        result.chunk.clone()
+                    };
+
+                    table.add_row(vec![
+                        Cell::new(format!("{:.2}", result.score)),
+                        Cell::new(display_chunk),
+                        Cell::new(format_path_for_terminal(
+                            &result.path,
+                            &result.line_number,
+                            &result.offset_in_line,
+                        )),
+                    ]);
+                }
+                println!("{table}");
+            } else {
+                println!("No matches found.");
             }
-            table.add_row(vec![
-                Cell::new(format!("{:.2}", result.score)),
-                Cell::new(&result.chunk),
-                Cell::new(format_path_for_terminal(
-                    &result.path,
-                    &result.line_number,
-                    &result.offset_in_line,
-                )),
-            ]);
         }
-        println!("{table}");
-    } else {
-        println!("No matches found.");
+        OutputFormat::Json => {
+            let json_output = serde_json::json!({
+                "query": query_string,
+                "total_chunks": results.len(),
+                "file_count": file_count,
+                "elapsed_ms": elapsed_time_total.as_secs_f64() * 1000.0,
+                "limit": args.limit,
+                "results": top_results
+            });
+            println!("{}", serde_json::to_string_pretty(&json_output)?);
+        }
     }
 
     if args.verbose {

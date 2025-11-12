@@ -1,5 +1,13 @@
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
+
+#[derive(Debug, Clone, ValueEnum)]
+pub enum OutputFormat {
+    /// Human-readable table format
+    Table,
+    /// JSON format for programmatic consumption
+    Json,
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -37,4 +45,8 @@ pub struct Args {
     /// Filter files by glob pattern (e.g., "*.md", "notes-*.txt")
     #[arg(short = 'i', long)]
     pub include: Option<String>,
+
+    /// Output format (table or json)
+    #[arg(short = 'o', long, value_enum, default_value = "table")]
+    pub output: OutputFormat,
 }
